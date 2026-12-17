@@ -1,0 +1,101 @@
+Here is an end-to-end, interview-ready script and technical breakdown. It is structured the way a Senior AI Engineer explains their project: starting with the executive pitch, drilling into system architecture and design decisions, and concluding with real-world edge cases and optimizations.
+
+---
+
+### 1. The 60-Second Elevator Pitch
+
+> *"In my recent project, **Arcoz Banking RAG Chatbot**, I designed and deployed an enterprise document analysis and question-answering system targeted at banking RFP (Request for Proposal) documents and financial policy guidelines.
+> 
+> 
+> In institutional banking, proposal evaluations involve dense multi-page documents containing SLAs, fee schedules, and compliance targets. Manual lookup leads to human error and high turnaround times.
+> 
+> 
+> To solve this, I engineered a modular, production-ready Retrieval-Augmented Generation (RAG) platform using **LangGraph**, **FastAPI**, **ChromaDB**, and **Groq/LLaMA-3** for inference, backed by **AWS S3** for secure document persistence and audit logging. The system achieves precise, low-latency semantic search with strict provenance tracking—every answer generated comes with source citations down to the RFP ID and client name."*
+
+---
+
+### 2. High-Level Architecture Walkthrough
+
+When asked: *"Can you walk me through the architecture and data flow?"*
+
+> *"The system consists of three distinct layers: the **Ingestion Pipeline**, the **Agentic Orchestration Graph**, and the **Serving/Audit Layer**.*
+> 1. **Ingestion Pipeline:**
+> * We pull PDF proposals asynchronously from an **AWS S3** bucket (`temp_docs/` prefix) using `boto3` with a local directory fallback.
+> * The documents are parsed using **PyPDF** and chunked using **RecursiveCharacterTextSplitter**. During chunking, we inject document-level metadata into every chunk—specifically `rfp_id`, `client_name`, and `source_file`.
+> * These chunks are embedded locally using the `sentence-transformers/all-MiniLM-L6-v2` model (384 dimensions) and indexed into a local, persistent **ChromaDB** vector store.
+> 
+> 
+> 2. **Agentic Orchestration Layer (LangGraph):**
+> * Instead of a rigid linear pipeline, I modeled the Q&A workflow as a state machine using **LangGraph StateGraph**.
+> * The state tracks: `question`, retrieved `documents`, generated `answer`, and structured `citations`.
+> * A **Retrieval Node** executes semantic similarity search across ChromaDB.
+> * A **Generation Node** formats the retrieved chunks with context headers (`[RFP: ID | Client: Name]`) and prompts the LLM with strict grounding instructions.
+> 
+> 
+> 3. **Serving & Observability Layer:**
+> * The application is served via **FastAPI** with structured request/response validation powered by **Pydantic v2**.
+> * To meet banking compliance standards, query sessions and synthesis outputs are saved to AWS S3 under `chat-logs/` for enterprise auditability."*
+> 
+> 
+> 
+> 
+
+---
+
+### 3. Deep-Dive: Technical Decisions & Trade-offs
+
+Interviewers love asking: *"Why did you choose this specific tech stack over alternatives?"*
+
+* **Why LangGraph instead of standard LangChain chains?**
+> *"Standard sequential chains (like `RetrievalQA`) are rigid black boxes. LangGraph gives fine-grained control over state transitions. By using a typed state dictionary (`AgentState`), I can pass intermediate outputs, preserve metadata-driven citations, and easily add conditional branches—like a hallucination grader or a query rewrite node—without re-architecting the pipeline."*
+
+
+* **Why ChromaDB with local Sentence-Transformers?**
+> *"Because banking RFPs contain sensitive financial data, calculating embeddings locally using `all-MiniLM-L6-v2` eliminated data privacy risks and unnecessary API costs. ChromaDB was chosen for its lightweight footprint and persistent disk-storage capabilities without needing an external vector database cluster for our POC scope."*
+
+
+* **Why Groq / LLaMA-3 over OpenAI GPT-4?**
+> *"For RFP Q&A, inference latency directly impacts user experience. Running open-weights models like LLaMA-3 on Groq's LPU inference engine delivers sub-second time-to-first-token (TTFT) at a fraction of the cost, while maintaining exceptional instruction-following capability for extraction tasks."*
+
+
+
+---
+
+### 4. Key Engineering Challenges Faced & Resolved
+
+Interviewers frequently ask: *"What was a major bug or engineering challenge you encountered, and how did you resolve it?"*
+
+You can talk about the real challenges you solved during development:
+
+1. **Python Version Compatibility & Native C/Rust Dependencies:**
+> *"During initial environment setup, using pre-release Python versions caused compilation failures in packages like `pydantic-core` and `chromadb` because pre-built wheels were unavailable, triggering Rust `maturin` and `pyo3` build errors. I diagnosed the ABI version mismatch, standardized the runtime environment on **Python 3.11/3.12**, and rebuilt the virtual environment, restoring pre-compiled wheel installs."*
+
+
+2. **Mitigating LLM Hallucinations in Financial Extraction:**
+> "Financial RFP questions often ask for exact numbers—like implementation fees or SLA percentages. LLMs tend to extrapolate or hallucinate when context is ambiguous. I implemented three guardrails:
+> 
+> 
+> * *Strict system prompt constraints instructing the model to declare lack of context rather than guessing.*
+> * *Injecting explicit metadata tags inside the context block so the model can cite exact sources.*
+> * *Temperature clamped to `0.0` for deterministic extraction."*
+> 
+> 
+
+
+3. **LangGraph State Merging:**
+> *"I resolved an issue where citation objects created in the retrieval node were being overwritten or lost during the generation phase. By explicitly passing `state.get('citations', [])` in the generation node's return payload, I ensured citation provenance remained consistent throughout the full request-response lifecycle."*
+
+
+
+---
+
+### 5. Production Readiness & Scalability Next Steps
+
+When asked: *"How would you take this POC into enterprise production?"*
+
+> 1. **Hybrid Search (Dense + Sparse):** *"Combine ChromaDB semantic vector search with BM25 keyword search using an Ensemble Retriever to guarantee exact keyword matching for RFP numerical codes, acronyms, and vendor names."*
+> 2. **Reranking:** *"Introduce a Cross-Encoder reranker (such as `bge-reranker`) between retrieval and generation to rank chunks by true relevance and fit more precise context into the prompt."*
+> 3. **Decoupled Architecture & Cloud Deployment:** *"Containerize the backend with Docker, deploy on an AWS ECS/EKS cluster behind an Application Load Balancer, and migrate local ChromaDB to an enterprise vector store like Amazon OpenSearch or pgvector on Aurora PostgreSQL."*
+> 4. **CI/CD & Automated Evaluation:** *"Set up GitHub Actions to run automated unit tests and integration tests with Ragas/TruLens to continuously track context precision, context recall, and answer faithfulness before releasing updates."*
+> 
+>

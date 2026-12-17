@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Arcoz-Banking | RFP RAG Chatbot</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="chat-container">
+    <header class="chat-header">
+      <h2>Arcoz RAG Intelligence</h2>
+      <input type="file" id="rfpFile" accept="application/pdf,.pdf" style="display:none" onchange="uploadAndValidate()" />
+      <div class="header-actions">
+        <button type="button" class="ingest-btn" onclick="document.getElementById('rfpFile').click()">Validate &amp; Upload RFP</button>
+        <button type="button" class="ingest-btn" onclick="syncS3()">Sync S3 Docs</button>
+      </div>
+    </header>
+
+    <div class="chat-box" id="chatBox">
+      <div class="message bot-message">
+        Hello! I am your RFP Chatbot powered by Grok and LangGraph. Ask me anything about your proposals and pricing.
+      </div>
+    </div>
+
+    <form class="chat-input-area" id="chatForm">
+      <input type="text" id="userInput" placeholder="Ask a question (e.g. Compare pricing across vendors)..." required autocomplete="off" />
+      <button type="submit" id="sendBtn">Send</button>
+    </form>
+  </div>
+
+  <script>
+    const form = document.getElementById('chatForm');
+    const input = document.getElementById('userInput');
+    const chatBox = document.getElementById('chatBox');
+    const sessionId = "session-" + Math.random().toString(36).substring(7);
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const question = input.value.trim();
+      if (!question) return;
+
+      appendMessage(question, 'user-message');
+      input.value = '';
+
+      const typingDiv = appendMessage('Searching documents...', 'bot-message loading');
+
+      try {
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: question, session_id: sessionId })
+        });
+        const data = await res.json();
+        typingDiv.remove();
+
+        let content = formatAnswer(data.answer);
+        if (data.citations && data.citations.length > 0) {
+          content += `<div class="citations"><strong>Sources:</strong><ul>`;
+          data.citations.forEach(c => {
+            content += `<li><b>${esc(c.rfp_id)}</b> (${esc(c.client)}): <i>${esc(c.snippet)}</i></li>`;
+          });
+          content += `</ul></div>`;
+        }
+        appendMessage(content, 'bot-message', true);
+      } catch (err) {
+        typingDiv.remove();
+        appendMessage('Error retrieving response.', 'bot-message error');
+      }
+    });
+
+    function appendMessage(text, className, isHTML = false) {
+      const msg = document.createElement('div');
+      msg.className = `message ${className}`;
+      if (isHTML) msg.innerHTML = text;
+      else msg.textContent = text;
+      chatBox.appendChild(msg);
+      chatBox.scrollTop = chatBox.scrollHeight;
+      return msg;
+    }
+
+    async function syncS3() {
+      alert("Triggering S3 synchronization...");
+      const res = await fetch('/api/ingest/s3', { method: 'POST' });
+      const data = await res.json();
+      alert(`Sync finished! Indexed ${data.documents_processed} documents into ${data.chunks_created} vector chunks.`);
+    }
+
+    function esc(v) {
+      const d = document.createElement('div');
+      d.textContent = v ?? '';
+      return d.innerHTML;
+    }
+
+    // Shows the bot answer as readable paragraphs and bullet points.
+    // The text is HTML-escaped first, so document text can never inject markup into the page.
+    function formatAnswer(text) {
+      const inline = s => s.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+      let html = '', inList = false;
+      for (const raw of esc(text).split('\n')) {
+        const line = raw.trim();
+        const m = line.match(/^(?:[-*•]|\d+\.)\s+(.*)$/);
+        if (m) {
+          if (!inList) { html += '<ul>'; inList = true; }
+          html += '<li>' + inline(m[1]) + '</li>';
+        } else {
+          if (inList) { html += '</ul>'; inList = false; }
+          if (line) html += '<p>' + inline(line) + '</p>';
+        }
+      }
+      if (inList) html += '</ul>';
+      return html;
+    }
+
+    async function uploadAndValidate() {
+      const fileInput = document.getElementById('rfpFile');
+      if (!fileInput.files.length) return;
+      const file = fileInput.files[0];
+
+      const formData = new FormData();
+      formData.append('file', file);
+
+      appendMessage(`Uploaded RFP for validation: ${file.name}`, 'user-message');
+      const loadingDiv = appendMessage('Validating RFP...', 'bot-message loading');
+
+      try {
+        const res = await fetch('/api/validate-upload', { method: 'POST', body: formData });
+        const data = await res.json();
+        loadingDiv.remove();
+
+        if (!res.ok) {
+          appendMessage(`Validation failed: ${esc(data.detail || res.statusText)}`, 'bot-message error', true);
+          return;
+        }
+
+        const badgeColor = data.status === 'MATCHED' ? '#10b981' : '#ef4444';
+        let html = `<div style="margin-bottom:8px;">
+          <span style="background:${badgeColor}; color:#fff; padding:4px 10px; border-radius:4px; font-weight:bold;">${esc(data.status)}</span>
+          <strong style="margin-left:8px;">${esc(data.filename)}</strong>
+        </div>
+        <div>${esc(data.summary)}</div>`;
+
+        if (data.flagged_claims && data.flagged_claims.length > 0) {
+          html += `<div class="citations"><strong>Detected False / Flash Claims:</strong>`;
+          data.flagged_claims.forEach(c => {
+            html += `<div class="citation-item" style="border-left-color: #ef4444;">
+              <strong>[${esc(c.severity)}] Claim:</strong> "${esc(c.claim_text)}"<br/>
+              <strong>Reason:</strong> ${esc(c.issue)}
+            </div>`;
+          });
+          html += `</div>`;
+        }
+        if (data.status === 'MATCHED') {
+          html += `<div style="margin-top:8px; color:#10b981; font-size:13px;">&#10003; Indexed ${data.indexed_chunks} chunks into ChromaDB.</div>`;
+        }
+        appendMessage(html, 'bot-message', true);
+      } catch (e) {
+        loadingDiv.remove();
+        appendMessage('Error validating uploaded RFP.', 'bot-message error');
+      } finally {
+        fileInput.value = '';   // allow re-selecting the same file
+      }
+    }
+  </script>
+</body>
+</html>
